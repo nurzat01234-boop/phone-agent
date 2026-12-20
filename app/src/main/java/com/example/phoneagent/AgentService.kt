@@ -1,246 +1,183 @@
 package com.example.phoneagent
 
-import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
-import android.content.Context
-import android.content.Intent
+import android.accessibilityservice.*
+import android.content.*
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.*
 import android.view.*
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.view.ViewGroup.LayoutParams.*
+import android.view.accessibility.*
 import android.widget.*
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import org.json.*
+import java.net.*
 import kotlin.concurrent.thread
 
 class AgentService : AccessibilityService() {
+    companion object { var instance: AgentService? = null }
 
-    companion object {
-        var instance: AgentService? = null
-    }
-
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val main = Handler(Looper.getMainLooper())
     private lateinit var wm: WindowManager
     private var barView: View? = null
-    private var statusText: TextView? = null
-    private var logText: TextView? = null
-    private var highlightView: HighlightView? = null
-    private val stepLogs = mutableListOf<String>()
+    private var statusTv: TextView? = null
+    private var logTv: TextView? = null
+    private var hlView: HighlightView? = null
+    private val logs = mutableListOf<String>()
 
     @Volatile private var running = false
     @Volatile private var paused = false
 
-    override fun onServiceConnected() {
-        instance = this
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onServiceConnected() { instance = this; wm = getSystemService(WINDOW_SERVICE) as WindowManager }
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
     override fun onInterrupt() { stopTask() }
-    override fun onDestroy() {
-        stopTask()
-        instance = null
-        super.onDestroy()
-    }
+    override fun onDestroy() { stopTask(); instance = null; super.onDestroy() }
 
     fun startTask(apiUrl: String, model: String, apiKey: String, task: String) {
         if (running) return
-        running = true
-        paused = false
-        stepLogs.clear()
-        showOverlays()
+        running = true; paused = false; logs.clear(); showOverlays()
 
         thread {
-            val history = mutableListOf<String>()
-            var lastScreen = ""
-            var stuckCount = 0
-
+            val hist = mutableListOf<String>()
+            var lastScr = ""; var stuck = 0
             for (step in 1..20) {
                 if (!running) break
                 while (paused && running) Thread.sleep(300)
-
-                updateBar("✦ 第 $step 步 · 思考中…")
-                val (screenText, hasPassword) = readScreen()
-
-                if (hasPassword) {
-                    paused = true
-                    appendLog("⚠ 检测到密码框，已自动暂停")
-                    updateBar("🔒 密码界面已暂停，手动输入后点继续")
-                    while (paused && running) Thread.sleep(300)
-                    continue
+                setBar("✦ 第 $step 步 · 思考中…")
+                val (scr, hasPwd) = readScreen()
+                if (hasPwd) {
+                    paused = true; addLog("⚠ 检测到密码框，已自动暂停"); setBar("🔒 密码界面已暂停，手动输入后点继续")
+                    while (paused && running) Thread.sleep(300); continue
                 }
-
-                if (screenText == lastScreen) stuckCount++ else stuckCount = 0
-                lastScreen = screenText
-                val stuckHint = if (stuckCount >= 2) {
-                    "警告：屏幕已连续多次无变化，请立即尝试 scroll 滚动、back 返回或换入口！"
-                } else ""
-
-                val actionJson = callLlm(apiUrl, model, apiKey, task, screenText, history.takeLast(5), stuckHint)
-                if (actionJson == null) {
-                    appendLog("✖ 请求大模型失败，请检查 Key 或网络")
-                    updateBar("✖ 请求失败，已停止")
-                    break
-                }
-
-                val action = actionJson.optString("action")
-                val display = actionJson.optString("display_text", action)
-                history.add("步骤$step: $display ($action)")
-                appendLog("$step.$display")
-
-                if (action == "finish") {
-                    updateBar("✓ 已完成：$display")
-                    Thread.sleep(2500)
-                    break
-                }
-
-                executeAction(step, actionJson, display)
+                if (scr == lastScr) stuck++ else stuck = 0
+                lastScr = scr
+                val hint = if (stuck >= 2) "警告：屏幕多次无变化，请用 scroll 滚动或 back 返回找路！" else ""
+                val j = callLlm(apiUrl, model, apiKey, task, scr, hist.takeLast(5), hint)
+                if (j == null) { addLog("✖ 请求失败，请检查 Key/网络"); setBar("✖ 请求失败，已停止"); break }
+                val act = j.optString("action")
+                val disp = j.optString("display_text", act)
+                hist.add("步$step:$disp($act)"); addLog("$step. $disp")
+                if (act == "finish") { setBar("✓ 已完成：$disp"); Thread.sleep(2500); break }
+                runAction(step, j, disp)
                 Thread.sleep(1000)
             }
-
             running = false
-            mainHandler.postDelayed({ removeOverlays() }, 1800)
+            main.postDelayed({ removeOverlays() }, 1800)
         }
     }
 
-    fun stopTask() {
-        running = false
-        paused = false
-        removeOverlays()
-    }
+    fun stopTask() { running = false; paused = false; removeOverlays() }
 
-    private fun executeAction(step: Int, json: JSONObject, display: String) {
-        when (json.optString("action")) {
+    private fun runAction(step: Int, j: JSONObject, disp: String) {
+        when (j.optString("action")) {
             "tap" -> {
-                val x = json.optInt("x").toFloat()
-                val y = json.optInt("y").toFloat()
-                updateBar("✦ 第 $step 步 · $display")
-                showHighlight(x, y)
-                Thread.sleep(450)
-                clearHighlight()
-                dispatchTap(x, y)
+                val x = j.optInt("x").toFloat(); val y = j.optInt("y").toFloat()
+                setBar("✦ 第 $step 步 · $disp"); main.post { hlView?.tap(x, y) }; Thread.sleep(450); main.post { hlView?.clear() }
+                dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 80)).build(), null, null)
             }
             "input_text" -> {
-                val text = json.optString("text")
-                updateBar("⌨ 第 $step 步 · 即将输入：$text")
-                Thread.sleep(550)
-                inputTextToFocused(text)
+                val t = j.optString("text"); setBar("⌨ 第 $step 步 · 即将输入：$t"); Thread.sleep(550)
+                rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) }
+                )
             }
             "open_app" -> {
-                val pkg = json.optString("package_name")
-                updateBar("↗ 第 $step 步 · 即将打开 $display")
-                Thread.sleep(600)
-                packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(this)
-                }
+                setBar("↗ 第 $step 步 · 即将打开 $disp"); Thread.sleep(600)
+                packageManager.getLaunchIntentForPackage(j.optString("package_name"))?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(this) }
             }
             "scroll" -> {
-                val dir = json.optString("direction", "down")
-                updateBar("↕ 第 $step 步 · 正在向${if (dir == "up") "上" else "下"}滚动找路")
-                val dm = resources.displayMetrics
-                val cx = dm.widthPixels / 2f
-                val startY = if (dir == "up") dm.heightPixels * 0.3f else dm.heightPixels * 0.75f
-                val endY = if (dir == "up") dm.heightPixels * 0.75f else dm.heightPixels * 0.25f
-                showSwipe(cx, startY, cx, endY)
-                Thread.sleep(400)
-                clearHighlight()
-                dispatchSwipe(cx, startY, cx, endY)
+                val up = j.optString("direction", "down") == "up"
+                setBar("↕ 第 $step 步 · 向${if (up) "上" else "下"}滚动找路")
+                val dm = resources.displayMetrics; val cx = dm.widthPixels / 2f
+                val y1 = dm.heightPixels * if (up) 0.3f else 0.75f; val y2 = dm.heightPixels * if (up) 0.75f else 0.25f
+                main.post { hlView?.swipe(cx, y1, cx, y2) }; Thread.sleep(400); main.post { hlView?.clear() }
+                dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(cx, y1); lineTo(cx, y2) }, 0, 350)).build(), null, null)
             }
-            "back" -> {
-                updateBar("← 第 $step 步 · 返回上一页")
-                performGlobalAction(GLOBAL_ACTION_BACK)
-            }
-            "home" -> {
-                updateBar("⌂ 第 $step 步 · 回到桌面")
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            }
+            "back" -> { setBar("← 第 $step 步 · 返回上一页"); performGlobalAction(GLOBAL_ACTION_BACK) }
+            "home" -> { setBar("⌂ 第 $step 步 · 回到桌面"); performGlobalAction(GLOBAL_ACTION_HOME) }
         }
     }
 
     private fun readScreen(): Pair<String, Boolean> {
         val root = rootInActiveWindow ?: return Pair("空屏幕", false)
-        val sb = StringBuilder("当前包名:${root.packageName}\n")
-        var hasPwd = false
-
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 14) return
-            if (node.isPassword) hasPwd = true
-            val label = (node.text ?: node.contentDescription)?.toString()?.trim()
-            if (!label.isNullOrEmpty() && node.isVisibleToUser) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                val safeLabel = if (node.isPassword) "[密码框]" else label.take(30)
-                sb.append("[$safeLabel](${rect.centerX()},${rect.centerY()})\n")
+        val sb = StringBuilder("包名:${root.packageName}\n"); var pwd = false
+        fun walk(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 14) return
+            if (n.isPassword) pwd = true
+            val lbl = (n.text ?: n.contentDescription)?.toString()?.trim()
+            if (!lbl.isNullOrEmpty() && n.isVisibleToUser) {
+                val r = Rect(); n.getBoundsInScreen(r)
+                sb.append("[${if (n.isPassword) "[密码]" else lbl.take(30)}](${r.centerX()},${r.centerY()})\n")
             }
-            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
         }
-        walk(root, 0)
-        return Pair(sb.toString().take(3500), hasPwd)
+        walk(root, 0); return Pair(sb.toString().take(3500), pwd)
     }
 
-    private fun callLlm(
-        apiUrl: String, model: String, apiKey: String,
-        task: String, screen: String, history: List<String>, stuckHint: String
-    ): JSONObject? = runCatching {
-        val sysPrompt = """
-            你是安卓手机操作助手，每次只返回一个严格 JSON，不要有多余文字：
-            {"display_text":"给人看的简短说明","action":"tap|input_text|open_app|scroll|back|home|finish","x":0,"y":0,"text":"","package_name":"","direction":"down"}
-            常用包名：系统设置=com.android.settings，微信=com.tencent.mm。当前屏幕找不到按钮时优先用 scroll 或 back 找路。
-        """.trimIndent()
-
-        val body = JSONObject().apply {
-            put("model", model)
-            put("response_format", JSONObject().put("type", "json_object"))
-            put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", sysPrompt))
-                put(JSONObject().put("role", "user").put("content", "任务：$task\n历史：$history\n$stuckHint\n当前屏幕控件：\n$screen"))
-            })
-        }
-
-        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Authorization", "Bearer $apiKey")
-            setRequestProperty("Content-Type", "application/json")
-            doOutput = true
-            connectTimeout = 15000
-            readTimeout = 25000
+    private fun callLlm(url: String, model: String, key: String, task: String, scr: String, hist: List<String>, hint: String): JSONObject? = runCatching {
+        val sys = """你是安卓手机助手，只返回严格JSON：{"display_text":"给人看的说明","action":"tap|input_text|open_app|scroll|back|home|finish","x":0,"y":0,"text":"","package_name":"","direction":"down"}。常用包名：系统设置=com.android.settings，微信=com.tencent.mm。找不到按钮优先scroll或back。"""
+        val body = JSONObject().put("model", model).put("response_format", JSONObject().put("type", "json_object")).put("messages", JSONArray()
+            .put(JSONObject().put("role", "system").put("content", sys))
+            .put(JSONObject().put("role", "user").put("content", "任务：$task\n历史：$hist\n$hint\n屏幕：\n$scr")))
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; setRequestProperty("Authorization", "Bearer $key"); setRequestProperty("Content-Type", "application/json")
+            doOutput = true; connectTimeout = 15000; readTimeout = 25000
         }
         conn.outputStream.use { it.write(body.toString().toByteArray()) }
-        val resp = conn.inputStream.bufferedReader().readText()
-        val content = JSONObject(resp)
-            .getJSONArray("choices").getJSONObject(0)
-            .getJSONObject("message").getString("content")
-        JSONObject(content)
+        JSONObject(JSONObject(conn.inputStream.bufferedReader().readText()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"))
     }.getOrNull()
 
-    private fun dispatchTap(x: Float, y: Float) {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    private fun dispatchSwipe(x1: Float, y1: Float, x2: Float, y2: Float) {
-        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 350))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    private fun inputTextToFocused(text: String) {
-        val root = rootInActiveWindow ?: return
-        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
-        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-        target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    private fun showOverlays() = mainHandler.post {
+    private fun showOverlays() = main.post {
         if (barView != null) return@post
-        val d = resources.displayMetrics
+        val d = resources.displayMetrics.density; fun dp(v: Int) = (v * d).toInt()
+        hlView = HighlightView(this)
+        wm.addView(hlView, WindowManager.LayoutParams(MATCH_PARENT, MATCH_PARENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT))
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply { setColor(Color.parseColor("#EE1E1F20")); cornerRadius = dp(22).toFloat(); setStroke(dp(1), Color.parseColor("#444746")) }
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        statusTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#E3E3E3")); textSize = 13f; text = "✦ AI 准备中…（点此看日志）"
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+            setOnClickListener { logTv?.visibility = if (logTv?.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        }
+        fun btn(t: String, bg: String, fn: (TextView) -> Unit) = TextView(this).apply {
+            text = t; textSize = 12f; setTextColor(Color.WHITE); setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = GradientDrawable().apply { setColor(Color.parseColor(bg)); cornerRadius = dp(14).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(6) }
+            setOnClickListener { fn(this) }
+        }
+        row.addView(statusTv)
+        row.addView(btn("暂停", "#3C4043") { tv -> paused = !paused; tv.text = if (paused) "继续" else "暂停" })
+        row.addView(btn("停止", "#B3261E") { stopTask() })
+        logTv = TextView(this).apply { setTextColor(Color.parseColor("#9AA0A6")); textSize = 11f; setPadding(0, dp(6), 0, 0); visibility = View.GONE; text = "暂无日志" }
+        box.addView(row); box.addView(logTv)
+        wm.addView(box, WindowManager.LayoutParams(resources.displayMetrics.widthPixels - dp(24), WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(38) })
+        barView = box
+    }
+
+    private fun setBar(s: String) = main.post { statusTv?.text = s }
+    private fun addLog(s: String) = main.post { logs.add(s); logTv?.text = logs.takeLast(6).joinToString("\n") }
+    private fun removeOverlays() = main.post {
+        barView?.let { runCatching { wm.removeView(it) } }; barView = null
+        hlView?.let { runCatching { wm.removeView(it) } }; hlView = null
+    }
+
+    private class HighlightView(ctx: Context) : View(ctx) {
+        private val st = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF8AB4F8"); style = Paint.Style.STROKE; strokeWidth = 10f }
+        private val fl = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#448AB4F8"); style = Paint.Style.FILL }
+        private val ds = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FFFFB74D"); style = Paint.Style.STROKE; strokeWidth = 10f; pathEffect = DashPathEffect(floatArrayOf(22f, 12f), 0f) }
+        private var pt: PointF? = null; private var ln: Pair<PointF, PointF>? = null
+        fun tap(x: Float, y: Float) { ln = null; pt = PointF(x, y); invalidate() }
+        fun swipe(x1: Float, y1: Float, x2: Float, y2: Float) { pt = null; ln = PointF(x1, y1) to PointF(x2, y2); invalidate() }
+        fun clear() { pt = null; ln = null; invalidate() }
+        override fun onDraw(c: Canvas) {
+            pt?.let { val r = RectF(it.x - 75f, it.y - 55f, it.x + 75f, it.y + 55f); c.drawRoundRect(r, 22f, 22f, fl); c.drawRoundRect(r, 22f, 22f, st); c.drawCircle(it.x, it.y, 14f, st) }
+            ln?.let { (a, b) -> c.drawLine(a.x, a.y, b.x, b.y, ds); c.drawCircle(a.x, a.y, 16f, st); c.drawCircle(b.x, b.y, 24f, fl) }
+        }
+    }
+}
+// END_AGENT
