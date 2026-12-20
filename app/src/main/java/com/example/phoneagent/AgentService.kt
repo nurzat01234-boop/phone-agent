@@ -50,7 +50,7 @@ class AgentService : AccessibilityService() {
                 }
                 if (scr == lastScr) stuck++ else stuck = 0
                 lastScr = scr
-                val hint = if (stuck >= 2) "警告：屏幕多次无变化，请用 scroll 滚动或 back 返回找路！" else ""
+                val hint = if (stuck >= 2) "警告：你已原地卡住！禁止重复点击同一个地方，若要打字请直接用 input_text，否则用 scroll 或 back！" else ""
                 val j = callLlm(apiUrl, model, apiKey, task, scr, hist.takeLast(5), hint)
                 if (j == null) { addLog("✖ 请求失败，请检查 Key/网络"); setBar("✖ 请求失败，已停止"); break }
                 val act = j.optString("action")
@@ -76,9 +76,15 @@ class AgentService : AccessibilityService() {
             }
             "input_text" -> {
                 val t = j.optString("text"); setBar("⌨ 第 $step 步 · 即将输入：$t"); Thread.sleep(550)
-                rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(
-                    AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) }
-                )
+                val root = rootInActiveWindow
+                val target = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root)
+                target?.let {
+                    val ok = it.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) })
+                    if (!ok) {
+                        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("ai", t))
+                        it.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    }
+                }
             }
             "open_app" -> {
                 setBar("↗ 第 $step 步 · 即将打开 $disp"); Thread.sleep(600)
@@ -97,6 +103,13 @@ class AgentService : AccessibilityService() {
         }
     }
 
+    private fun findEditable(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (n == null) return null
+        if (n.isEditable && n.isVisibleToUser) return n
+        for (i in 0 until n.childCount) findEditable(n.getChild(i))?.let { return it }
+        return null
+    }
+
     private fun readScreen(): Pair<String, Boolean> {
         val root = rootInActiveWindow ?: return Pair("空屏幕", false)
         val sb = StringBuilder("包名:${root.packageName}\n"); var pwd = false
@@ -104,9 +117,15 @@ class AgentService : AccessibilityService() {
             if (n == null || d > 14) return
             if (n.isPassword) pwd = true
             val lbl = (n.text ?: n.contentDescription)?.toString()?.trim()
-            if (!lbl.isNullOrEmpty() && n.isVisibleToUser) {
+            val tag = when {
+                n.isPassword -> "[密码]"
+                n.isEditable && n.isFocused -> "[已聚焦输入框]"
+                n.isEditable -> "[输入框]"
+                else -> ""
+            }
+            if ((!lbl.isNullOrEmpty() || tag.isNotEmpty()) && n.isVisibleToUser) {
                 val r = Rect(); n.getBoundsInScreen(r)
-                sb.append("[${if (n.isPassword) "[密码]" else lbl.take(30)}](${r.centerX()},${r.centerY()})\n")
+                sb.append("$tag[${if (n.isPassword) "" else (lbl ?: "").take(30)}](${r.centerX()},${r.centerY()})\n")
             }
             for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
         }
@@ -114,7 +133,7 @@ class AgentService : AccessibilityService() {
     }
 
     private fun callLlm(url: String, model: String, key: String, task: String, scr: String, hist: List<String>, hint: String): JSONObject? = runCatching {
-        val sys = """你是安卓手机助手，只返回严格JSON：{"display_text":"给人看的说明","action":"tap|input_text|open_app|scroll|back|home|finish","x":0,"y":0,"text":"","package_name":"","direction":"down"}。常用包名：系统设置=com.android.settings，微信=com.tencent.mm。找不到按钮优先scroll或back。"""
+        val sys = """你是安卓手机助手，只返回严格JSON：{"display_text":"给人看的说明","action":"tap|input_text|open_app|scroll|back|home|finish","x":0,"y":0,"text":"","package_name":"","direction":"down"}。重要规则：看到[已聚焦输入框]或上一步刚点过输入框时，禁止再tap输入框，必须直接用input_text输入文字！常用包名：系统设置=com.android.settings，微信=com.tencent.mm。"""
         val body = JSONObject().put("model", model).put("response_format", JSONObject().put("type", "json_object")).put("messages", JSONArray()
             .put(JSONObject().put("role", "system").put("content", sys))
             .put(JSONObject().put("role", "user").put("content", "任务：$task\n历史：$hist\n$hint\n屏幕：\n$scr")))
