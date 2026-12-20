@@ -1,268 +1,140 @@
 package com.example.phoneagent
 
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Shader
-import android.graphics.Typeface
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.security.keystore.*
 import android.util.Base64
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.*
+import android.view.ViewGroup.LayoutParams.*
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
+import javax.crypto.*
 import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : AppCompatActivity() {
+    private val bg = Color.parseColor("#131314")
+    private val card = Color.parseColor("#1E1F20")
+    private val border = Color.parseColor("#333537")
+    private val txt1 = Color.parseColor("#E3E3E3")
+    private val txt2 = Color.parseColor("#9AA0A6")
+    private val blue = Color.parseColor("#8AB4F8")
 
-    private val bgDark = Color.parseColor("#131314")
-    private val surfaceDark = Color.parseColor("#1E1F20")
-    private val bubbleUser = Color.parseColor("#282A2C")
-    private val borderGray = Color.parseColor("#333537")
-    private val textPrimary = Color.parseColor("#E3E3E3")
-    private val textSecondary = Color.parseColor("#9AA0A6")
-    private val accentBlue = Color.parseColor("#8AB4F8")
-
-    private lateinit var statusBadge: TextView
-    private lateinit var chatContainer: LinearLayout
-    private lateinit var welcomeBox: LinearLayout
-    private lateinit var scrollView: ScrollView
-    private lateinit var taskInput: EditText
+    private lateinit var badge: TextView
+    private lateinit var chat: LinearLayout
+    private lateinit var welcome: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var input: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bgDark
-        window.navigationBarColor = bgDark
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgDark)
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
-        }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg) }
 
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(16), dp(16), dp(12))
-        }
-        val title = TextView(this).apply {
-            text = "✦ AI 手机助手"
-            setTextColor(textPrimary)
-            textSize = 19f
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
-        }
-        statusBadge = TextView(this).apply {
-            textSize = 12f
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = pillBg(surfaceDark, borderGray, dp(20))
-            setOnClickListener { showSettingsDialog() }
-        }
-        val btnSettings = TextView(this).apply {
-            text = "⚙"
-            textSize = 20f
-            setTextColor(textSecondary)
-            setPadding(dp(14), dp(4), dp(6), dp(4))
-            setOnClickListener { showSettingsDialog() }
-        }
-        topBar.addView(title)
-        topBar.addView(statusBadge)
-        topBar.addView(btnSettings)
-        root.addView(topBar)
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(20), dp(14), dp(14), dp(10)) }
+        top.addView(TextView(this).apply { text = "✦ AI 手机助手"; setTextColor(txt1); textSize = 19f; typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) })
+        badge = TextView(this).apply { textSize = 12f; setPadding(dp(12), dp(6), dp(12), dp(6)); background = pill(card, border, dp(20)); setOnClickListener { showConfig() } }
+        top.addView(badge)
+        top.addView(TextView(this).apply { text = "⚙"; textSize = 20f; setTextColor(txt2); setPadding(dp(12), dp(4), dp(4), dp(4)); setOnClickListener { showConfig() } })
+        root.addView(top)
 
-        scrollView = ScrollView(this).apply {
-            isFillViewport = true
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
-        }
-        chatContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(20))
-        }
+        scroll = ScrollView(this).apply { isFillViewport = true; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
+        chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(20)) }
+        welcome = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(32), 0, dp(16)) }
 
-        welcomeBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(36), 0, dp(16))
-        }
-        val greeting = TextView(this).apply {
-            text = "你好，\n想让我帮你操作什么？"
-            textSize = 30f
-            typeface = Typeface.DEFAULT_BOLD
-            setLineSpacing(dp(4).toFloat(), 1f)
-            setTextColor(accentBlue)
-            post {
-                paint.shader = LinearGradient(
-                    0f, 0f, width.toFloat(), 0f,
-                    intArrayOf(
-                        Color.parseColor("#4285F4"),
-                        Color.parseColor("#9B72CB"),
-                        Color.parseColor("#D96570")
-                    ),
-                    null, Shader.TileMode.CLAMP
-                )
-                invalidate()
-            }
-        }
-        val subHint = TextView(this).apply {
-            text = "输入一句自然语言，我会像真人一样在屏幕上高亮、点击并找路"
-            textSize = 14f
-            setTextColor(textSecondary)
-            setPadding(0, dp(10), 0, dp(28))
-        }
-        welcomeBox.addView(greeting)
-        welcomeBox.addView(subHint)
+        welcome.addView(TextView(this).apply {
+            text = "你好，\n想让我帮你操作什么？"; textSize = 28f; typeface = Typeface.DEFAULT_BOLD; setTextColor(blue)
+            post { paint.shader = LinearGradient(0f, 0f, width.toFloat(), 0f, intArrayOf(Color.parseColor("#4285F4"), Color.parseColor("#9B72CB"), Color.parseColor("#D96570")), null, Shader.TileMode.CLAMP); invalidate() }
+        })
+        welcome.addView(TextView(this).apply { text = "输入一句自然语言，我会像真人一样在屏幕上高亮、点击并找路"; textSize = 13f; setTextColor(txt2); setPadding(0, dp(10), 0, dp(24)) })
 
-        val presets = listOf(
-            "⚙  打开系统设置并搜索蓝牙",
-            "🔋  打开设置查看电池用量",
-            "🔇  打开声音设置看看音量",
-            "🌐  打开设置检查 Wi-Fi 状态"
-        )
-        presets.forEach { label ->
-            val chip = TextView(this).apply {
-                text = label
-                textSize = 14f
-                setTextColor(textPrimary)
-                setPadding(dp(18), dp(14), dp(18), dp(14))
-                background = pillBg(surfaceDark, borderGray, dp(16))
-                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                    bottomMargin = dp(10)
-                }
-                setOnClickListener {
-                    val cleanTask = label.substringAfter("  ")
-                    taskInput.setText(cleanTask)
-                    taskInput.setSelection(cleanTask.length)
-                }
-            }
-            welcomeBox.addView(chip)
+        listOf("⚙  打开系统设置并搜索蓝牙", "🔋  打开设置查看电池用量", "🔇  打开声音设置看看音量", "🌐  打开设置检查 Wi-Fi 状态").forEach { s ->
+            welcome.addView(TextView(this).apply {
+                text = s; textSize = 14f; setTextColor(txt1); setPadding(dp(16), dp(13), dp(16), dp(13)); background = pill(card, border, dp(16))
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) }
+                setOnClickListener { val t = s.substringAfter("  "); input.setText(t); input.setSelection(t.length) }
+            })
         }
-        chatContainer.addView(welcomeBox)
-        scrollView.addView(chatContainer)
-        root.addView(scrollView)
+        chat.addView(welcome); scroll.addView(chat); root.addView(scroll)
 
-        val bottomWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(16))
-        }
-        val inputPill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = pillBg(surfaceDark, borderGray, dp(28))
-            setPadding(dp(18), dp(6), dp(8), dp(6))
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-        }
-        taskInput = EditText(this).apply {
-            hint = "让 AI 帮你操作手机..."
-            setHintTextColor(textSecondary)
-            setTextColor(textPrimary)
-            textSize = 15f
-            background = null
-            maxLines = 4
-            setPadding(0, dp(10), dp(8), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
-        }
-        val btnSend = TextView(this).apply {
-            text = "↑"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(bgDark)
-            gravity = Gravity.CENTER
-            background = pillBg(accentBlue, accentBlue, dp(22))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            setOnClickListener { handleSendTask() }
-        }
-        inputPill.addView(taskInput)
-        inputPill.addView(btnSend)
-        bottomWrap.addView(inputPill)
-        root.addView(bottomWrap)
-
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = pill(card, border, dp(28)); setPadding(dp(16), dp(6), dp(8), dp(6)) }
+        input = EditText(this).apply { hint = "让 AI 帮你操作手机..."; setHintTextColor(txt2); setTextColor(txt1); textSize = 15f; background = null; maxLines = 4; setPadding(0, dp(8), dp(8), dp(8)); layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
+        bar.addView(input)
+        bar.addView(TextView(this).apply { text = "↑"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(bg); gravity = Gravity.CENTER; background = pill(blue, blue, dp(20)); layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)); setOnClickListener { send() } })
+        root.addView(LinearLayout(this).apply { setPadding(dp(16), dp(8), dp(16), dp(16)); addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) })
         setContentView(root)
     }
 
-    override fun onResume() {
-        super.onResume()
-        refreshStatusBadge()
+    override fun onResume() { super.onResume(); refreshBadge() }
+
+    private fun refreshBadge() {
+        val ok = Settings.canDrawOverlays(this) && AgentService.instance != null && loadKey().isNotEmpty()
+        badge.text = if (ok) "● 已就绪" else "● 去配置"
+        badge.setTextColor(Color.parseColor(if (ok) "#81C995" else "#FDD663"))
     }
 
-    private fun refreshStatusBadge() {
-        val overlayOk = Settings.canDrawOverlays(this)
-        val a11yOk = AgentService.instance != null
-        val keyOk = loadApiKey().isNotEmpty()
-        if (overlayOk && a11yOk && keyOk) {
-            statusBadge.text = "● 已就绪"
-            statusBadge.setTextColor(Color.parseColor("#81C995"))
-        } else {
-            statusBadge.text = "● 去配置"
-            statusBadge.setTextColor(Color.parseColor("#FDD663"))
+    private fun send() {
+        val task = input.text.toString().trim().ifEmpty { return }
+        val key = loadKey()
+        if (key.isEmpty() || !Settings.canDrawOverlays(this) || AgentService.instance == null) {
+            Toast.makeText(this, "请先完成权限和 API Key 配置", Toast.LENGTH_SHORT).show(); showConfig(); return
         }
-    }
-
-    private fun handleSendTask() {
-        val task = taskInput.text.toString().trim()
-        if (task.isEmpty()) return
-
-        val apiKey = loadApiKey()
-        if (apiKey.isEmpty() || !Settings.canDrawOverlays(this) || AgentService.instance == null) {
-            Toast.makeText(this, "请先完成权限和 API Key 配置", Toast.LENGTH_SHORT).show()
-            showSettingsDialog()
-            return
-        }
-
-        welcomeBox.visibility = View.GONE
-        addChatBubble(task, isUser = true)
-        addChatBubble("✦ 收到，正在接管屏幕并显示高亮控制条…", isUser = false)
-        taskInput.setText("")
-
+        welcome.visibility = View.GONE
+        addBubble(task, true); addBubble("✦ 收到，正在接管屏幕并显示高亮控制条…", false); input.setText("")
         val sp = getSharedPreferences("cfg", MODE_PRIVATE)
-        AgentService.instance?.startTask(
-            apiUrl = sp.getString("url", "https://api.deepseek.com/v1/chat/completions")!!,
-            model = sp.getString("model", "deepseek-chat")!!,
-            apiKey = apiKey,
-            task = task
-        )
+        AgentService.instance?.startTask(sp.getString("url", "https://api.deepseek.com/v1/chat/completions")!!, sp.getString("model", "deepseek-chat")!!, key, task)
     }
 
-    private fun addChatBubble(text: String, isUser: Boolean) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = if (isUser) Gravity.END else Gravity.START
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        }
-        val tv = TextView(this).apply {
-            this.text = text
-            textSize = 15f
-            setTextColor(textPrimary)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = if (isUser) pillBg(bubbleUser, bubbleUser, dp(20)) else null
-        }
-        row.addView(tv)
-        chatContainer.addView(row)
-        scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+    private fun addBubble(t: String, user: Boolean) {
+        val row = LinearLayout(this).apply { gravity = if (user) Gravity.END else Gravity.START; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) } }
+        row.addView(TextView(this).apply { text = t; textSize = 15f; setTextColor(txt1); setPadding(dp(14), dp(10), dp(14), dp(10)); background = if (user) pill(Color.parseColor("#282A2C"), border, dp(18)) else null })
+        chat.addView(row); scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
-    private fun showSettingsDialog() {
+    private fun showConfig() {
         val sp = getSharedPreferences("cfg", MODE_PRIVATE)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(surfaceDark)
-            setPadding(dp(20), dp(18), dp(20), dp(12))
-        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(card); setPadding(dp(18), dp(14), dp(18), dp(10)) }
+        box.addView(Button(this).apply { text = if (Settings.canDrawOverlays(this@MainActivity)) "✓ 悬浮窗已开" else "1. 开启悬浮窗权限"; setOnClickListener { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) } })
+        box.addView(Button(this).apply { text = if (AgentService.instance != null) "✓ 无障碍已开" else "2. 开启无障碍服务"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
+        fun et(h: String, v: String) = EditText(this).apply { hint = h; setText(v); setTextColor(txt1); setHintTextColor(txt2); textSize = 14f }
+        val u = et("接口地址", sp.getString("url", "https://api.deepseek.com/v1/chat/completions")!!)
+        val m = et("模型名", sp.getString("model", "deepseek-chat")!!)
+        val k = et("粘贴 API Key", loadKey())
+        listOf(u, m, k).forEach { box.addView(it) }
+        AlertDialog.Builder(this).setTitle("权限与模型配置").setView(box).setPositiveButton("保存") { _, _ ->
+            sp.edit().putString("url", u.text.toString().trim()).putString("model", m.text.toString().trim()).apply()
+            k.text.toString().trim().takeIf { it.isNotEmpty() }?.let { saveKey(it) }
+            refreshBadge(); Toast.makeText(this, "已加密保存", Toast.LENGTH_SHORT).show()
+        }.setNegativeButton("关闭", null).show()
+    }
 
-        val btnOverlay = Button(this).apply {
-            val ok = Settings.canDrawOverlays(this@MainActivity)
-            text = if (ok) "✓ 悬浮窗权限已开启" else "1. 点击开启悬浮窗
+    private fun pill(fill: Int, stroke: Int, r: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = r.toFloat(); setStroke(dp(1), stroke) }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        ks.getKey("agent_k", null)?.let { return it as SecretKey }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder("agent_k", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+
+    private fun saveKey(raw: String) {
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secretKey()) }
+        getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("k", Base64.encodeToString(c.doFinal(raw.toByteArray()), Base64.NO_WRAP)).putString("iv", Base64.encodeToString(c.iv, Base64.NO_WRAP)).apply()
+    }
+
+    private fun loadKey(): String = runCatching {
+        val sp = getSharedPreferences("cfg", MODE_PRIVATE)
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(sp.getString("iv", "")!!, Base64.NO_WRAP))) }
+        String(c.doFinal(Base64.decode(sp.getString("k", "")!!, Base64.NO_WRAP)))
+    }.getOrDefault("")
+}
+// END_MAIN
