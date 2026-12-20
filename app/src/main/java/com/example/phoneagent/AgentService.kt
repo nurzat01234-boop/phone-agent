@@ -15,7 +15,11 @@ import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
 class AgentService : AccessibilityService() {
-    companion object { var instance: AgentService? = null }
+    companion object {
+        var instance: AgentService? = null
+        var onResult: ((String) -> Unit)? = null
+        var pendingReply: String? = null
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var wm: WindowManager
@@ -37,28 +41,31 @@ class AgentService : AccessibilityService() {
     @Volatile private var lastPkg = "未知"
     @Volatile private var lastNodeCount = 0
 
+    private fun replyApp(m: String) = main.post { onResult?.invoke(m) ?: run { pendingReply = m } }
+
     override fun onServiceConnected() { instance = this; wm = getSystemService(WINDOW_SERVICE) as WindowManager }
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
     override fun onInterrupt() { stopTask() }
     override fun onDestroy() { stopTask(); instance = null; super.onDestroy() }
 
-    fun startTask(apiUrl: String, model: String, apiKey: String, task: String) {
+    fun startTask(apiUrl: String, model: String, apiKey: String, task: String, sessionCtx: String = "", memBlock: String = "") {
         if (running) return
         running = true; paused = false; logs.clear(); lastErr = "无"; showOverlays()
+        val store = LocalStore(this)
 
         thread {
             setBar("🧠 正在深度规划（暂不动手）…")
-            setThink("💭 DeepSeek 最高推理规划中…")
+            setThink("💭 DeepSeek 结合你的记忆与会话规划中…")
             val (initScr, _, _) = readScreen()
             val plan = streamLlm(
                 apiUrl, model, apiKey,
-                sys = "你是安卓手机规划师。不要执行动作，只用3到5行简短中文列出完成任务的步骤计划。",
-                user = "任务：$task\n当前屏幕：\n$initScr",
+                sys = "你是安卓手机规划师。结合用户的个人记忆和本次会话历史，不要执行动作，只用3到5行简短中文列出完成任务的步骤计划。",
+                user = "用户记忆：\n$memBlock\n本次会话历史：\n$sessionCtx\n当前任务：$task\n当前屏幕：\n$initScr",
                 jsonMode = false
             )
             if (!running) { main.post { removeOverlays() }; return@thread }
             if (plan == null) {
-                addLog("✖ 规划失败：$lastErr"); setBar("✖ 请求失败（点🛠复制报错）")
+                addLog("✖ 规划失败：$lastErr"); setBar("✖ 请求失败（点🛠复制报错）"); replyApp("✦ 规划失败：$lastErr")
                 Thread.sleep(3500); running = false; main.post { removeOverlays() }; return@thread
             }
 
@@ -66,7 +73,8 @@ class AgentService : AccessibilityService() {
             main.post { logTv?.visibility = View.VISIBLE }
             setBar("📋 规划完成，等待你批准…")
             if (!waitApproval("是否按以上计划开始执行？", "✓ 批准执行", "✖ 取消") || !running) {
-                setBar("已取消执行"); Thread.sleep(1000); running = false; main.post { removeOverlays() }; return@thread
+                setBar("已取消执行"); replyApp("✦ 已取消本次任务。")
+                Thread.sleep(1000); running = false; main.post { removeOverlays() }; return@thread
             }
 
             val hist = mutableListOf<String>()
@@ -97,20 +105,23 @@ class AgentService : AccessibilityService() {
 
                 val raw = streamLlm(
                     apiUrl, model, apiKey,
-                    sys = """你是安卓手机助手，只返回严格json：{"risk":"low|high","debug_reason":"卡顿时反思否则留空","display_text":"给人看的说明","action":"tap|input_text|open_app|scroll|back|home|finish","x":0,"y":0,"text":"","app_name":"","package_name":"","direction":"down"}。规则：1.支付/删除/发送/授权必须设risk为high；2.看到[已聚焦输入框]或刚点过输入框禁止再tap，必须直接input_text；3.open_app填app_name中文名即可。""",
-                    user = "任务：$task\n已批准计划：\n$plan\n历史：$hist\n$debugHint\n屏幕：\n$scr",
+                    sys = """你是安卓手机助手，只返回严格json：{"risk":"low|high","debug_reason":"卡顿时反思否则留空","mem_add":"若发现值得长期记住的偏好/文件路径填一句否则留空","display_text":"给人看的说明","action":"tap|input_text|open_app|scroll|back|home|finish","x":0,"y":0,"text":"","app_name":"","package_name":"","direction":"down"}。规则：1.支付/删除/发送/授权必须设risk为high；2.看到[已聚焦输入框]或刚点过输入框禁止再tap，必须直接input_text；3.open_app填app_name中文名即可。""",
+                    user = "用户记忆：\n$memBlock\n本次会话历史：\n$sessionCtx\n任务：$task\n已批准计划：\n$plan\n已执行步骤：$hist\n$debugHint\n当前屏幕：\n$scr",
                     jsonMode = true
                 )
                 if (!running) break
                 val j = raw?.let { runCatching { JSONObject(it.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()) }.getOrNull() }
-                if (j == null) { addLog("✖ 解析/接口报错：$lastErr"); setBar("✖ 失败（点🛠复制报错）"); Thread.sleep(3500); break }
+                if (j == null) { addLog("✖ 解析/接口报错：$lastErr"); setBar("✖ 失败（点🛠复制报错）"); replyApp("✦ 任务中断：$lastErr"); Thread.sleep(3500); break }
+
+                val memAdd = j.optString("mem_add", "").trim()
+                if (memAdd.isNotEmpty() && store.addMemory(memAdd)) addLog("🧠 已自动记住：$memAdd")
 
                 val act = j.optString("action")
                 val disp = j.optString("display_text", act)
                 val reason = j.optString("debug_reason", "")
                 if (reason.isNotEmpty()) addLog("💡 反思：$reason")
 
-                if (act == "finish") { addLog("✓ $disp"); setBar("✓ 已完成：$disp"); Thread.sleep(2500); break }
+                if (act == "finish") { addLog("✓ $disp"); setBar("✓ 已完成：$disp"); replyApp("✦ 任务已完成：$disp（共 $step 步）"); Thread.sleep(2500); break }
 
                 if (isHighRisk(j, disp)) {
                     setBar("⚠ 触发高危保护，等待你确认…")
@@ -229,7 +240,6 @@ class AgentService : AccessibilityService() {
         walk(root, 0); lastNodeCount = cnt
         return Triple(sb.toString().take(3500), pwd, focusedEdit)
     }
-
     private fun streamLlm(url: String, model: String, key: String, sys: String, user: String, jsonMode: Boolean, withMaxThink: Boolean = true): String? = runCatching {
         val body = JSONObject().put("model", model).put("stream", true)
             .put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", sys)).put(JSONObject().put("role", "user").put("content", user)))
