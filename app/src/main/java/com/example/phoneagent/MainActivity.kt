@@ -1,344 +1,520 @@
 package com.example.phoneagent
 
+import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Intent
-import android.graphics.*
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import android.security.keystore.*
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.text.TextUtils
 import android.util.Base64
-import android.view.*
-import android.view.ViewGroup.LayoutParams.*
-import android.widget.*
-import androidx.appcompat.app.AlertDialog
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import org.json.*
-import java.net.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.KeyStore
-import javax.crypto.*
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
-    private val bg = Color.parseColor("#131314")
-    private val card = Color.parseColor("#1E1F20")
-    private val border = Color.parseColor("#333537")
-    private val txt1 = Color.parseColor("#E3E3E3")
-    private val txt2 = Color.parseColor("#9AA0A6")
-    private val blue = Color.parseColor("#8AB4F8")
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var chatBox: LinearLayout
+    private lateinit var chatScroll: ScrollView
+    private lateinit var inputEt: EditText
+    private lateinit var modeBtn: Button
+    private lateinit var webBtn: Button
+    private lateinit var permBar: LinearLayout
+    private lateinit var titleTv: TextView
 
-    private lateinit var store: LocalStore
-    private var sessions = mutableListOf<ChatSession>()
-    private lateinit var current: ChatSession
-    private var chatMode = false
-    private var onboarding = false
-
-    private lateinit var badge: TextView
-    private lateinit var modeBtn: TextView
-    private lateinit var chat: LinearLayout
-    private lateinit var scroll: ScrollView
-    private lateinit var input: EditText
+    private var controlMode = true
+    private var webSearchOn = true
+    private var onboardingMode = false
+    private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
-        store = LocalStore(this)
-        sessions = store.loadSessions()
-        current = sessions.firstOrNull() ?: createSession()
-
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg) }
-
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(10)) }
-        top.addView(TextView(this).apply { text = "☰"; textSize = 21f; setTextColor(txt1); setPadding(dp(6), dp(4), dp(14), dp(4)); setOnClickListener { showMenu() } })
-        top.addView(TextView(this).apply { text = "✦ AI 手机助手"; setTextColor(txt1); textSize = 18f; typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) })
-        badge = TextView(this).apply { textSize = 12f; setPadding(dp(10), dp(5), dp(10), dp(5)); background = pill(card, border, dp(20)); setOnClickListener { showConfig() } }
-        top.addView(badge)
-        top.addView(TextView(this).apply { text = "⚙"; textSize = 20f; setTextColor(txt2); setPadding(dp(12), dp(4), dp(4), dp(4)); setOnClickListener { showConfig() } })
-        root.addView(top)
-
-        scroll = ScrollView(this).apply { isFillViewport = true; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
-        chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(10), dp(18), dp(20)) }
-        scroll.addView(chat); root.addView(scroll)
-
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(18), dp(4), dp(18), dp(4)) }
-        modeBtn = TextView(this).apply {
-            textSize = 12f; setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { chatMode = !chatMode; updateModeUi() }
+        webSearchOn = LocalStore.isWebSearchOn(this)
+        buildUi()
+        refreshChatView()
+        if (LocalStore.getMemories(this).isEmpty() && LocalStore.getCurrentSession(this).msgs.isEmpty()) {
+            startOnboarding(auto = true)
         }
-        val memQuick = TextView(this).apply {
-            text = "🧠 记忆"; textSize = 12f; setTextColor(txt2); setPadding(dp(12), dp(6), dp(12), dp(6)); background = pill(card, border, dp(16))
-            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) }
-            setOnClickListener { showMemories() }
-        }
-        modeRow.addView(modeBtn); modeRow.addView(memQuick); root.addView(modeRow)
-
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = pill(card, border, dp(28)); setPadding(dp(16), dp(6), dp(8), dp(6)) }
-        input = EditText(this).apply { setHintTextColor(txt2); setTextColor(txt1); textSize = 15f; background = null; maxLines = 4; setPadding(0, dp(8), dp(8), dp(8)); layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
-        bar.addView(input)
-        bar.addView(TextView(this).apply { text = "↑"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(bg); gravity = Gravity.CENTER; background = pill(blue, blue, dp(20)); layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)); setOnClickListener { send() } })
-        root.addView(LinearLayout(this).apply { setPadding(dp(16), dp(4), dp(16), dp(16)); addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) })
-        setContentView(root)
-        updateModeUi(); renderChat()
     }
+
     override fun onResume() {
-        super.onResume(); refreshBadge()
-        AgentService.onResult = { msg -> runOnUiThread { pushMsg("ai", msg) } }
-        AgentService.pendingReply?.let { pushMsg("ai", it); AgentService.pendingReply = null }
-    }
-
-    private fun updateModeUi() {
-        modeBtn.text = if (chatMode) "💬 纯聊天模式（点击切换）" else "📱 控手机模式（点击切换）"
-        modeBtn.setTextColor(if (chatMode) Color.parseColor("#81C995") else blue)
-        modeBtn.background = pill(card, if (chatMode) Color.parseColor("#81C995") else blue, dp(16))
-        input.hint = if (chatMode) "随便聊聊，我会自动记住你的偏好…" else "让 AI 帮你操作手机…"
-    }
-
-    private fun refreshBadge() {
-        val ok = Settings.canDrawOverlays(this) && AgentService.instance != null && loadKey().isNotEmpty()
-        badge.text = if (ok) "● 已就绪" else "● 去配置"
-        badge.setTextColor(Color.parseColor(if (ok) "#81C995" else "#FDD663"))
-    }
-
-    private fun createSession(): ChatSession {
-        val s = ChatSession(System.currentTimeMillis().toString(), "新对话", mutableListOf())
-        sessions.add(0, s); store.saveSessions(sessions); return s
-    }
-
-    private fun pushMsg(role: String, text: String, think: String = "") {
-        if (current.msgs.isEmpty() && role == "user") current.title = text.take(16)
-        current.msgs.add(ChatMsg(role, text, think))
-        store.saveSessions(sessions)
-        renderChat()
-    }
-
-    private fun renderChat() {
-        chat.removeAllViews()
-        if (current.msgs.isEmpty()) {
-            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(24), 0, dp(12)) }
-            box.addView(TextView(this).apply {
-                text = "你好，\n想让我帮你做什么？"; textSize = 28f; typeface = Typeface.DEFAULT_BOLD; setTextColor(blue)
-                post { paint.shader = LinearGradient(0f, 0f, width.toFloat(), 0f, intArrayOf(Color.parseColor("#4285F4"), Color.parseColor("#9B72CB"), Color.parseColor("#D96570")), null, Shader.TileMode.CLAMP); invalidate() }
-            })
-            box.addView(TextView(this).apply { text = "下方可随时切换「📱 控手机」或「💬 纯聊天」"; textSize = 13f; setTextColor(txt2); setPadding(0, dp(8), 0, dp(20)) })
-            if (store.loadMemories().isEmpty()) {
-                box.addView(TextView(this).apply {
-                    text = "🧠 首次使用推荐：点这里让我系统性问你 4 个小问题，记住你的常用 App 和偏好 →"
-                    textSize = 14f; setTextColor(Color.parseColor("#FDD663")); setPadding(dp(16), dp(14), dp(16), dp(14))
-                    background = pill(Color.parseColor("#2A2618"), Color.parseColor("#FDD663"), dp(16))
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) }
-                    setOnClickListener { startOnboarding() }
-                })
-            }
-            listOf("⚙  打开系统设置并搜索蓝牙", "🔋  打开设置查看电池用量", "💬  直接和我聊聊天").forEach { s ->
-                box.addView(TextView(this).apply {
-                    text = s; textSize = 14f; setTextColor(txt1); setPadding(dp(16), dp(13), dp(16), dp(13)); background = pill(card, border, dp(16))
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) }
-                    setOnClickListener {
-                        if (s.startsWith("💬")) { chatMode = true; updateModeUi(); input.requestFocus() }
-                        else { chatMode = false; updateModeUi(); val t = s.substringAfter("  "); input.setText(t); input.setSelection(t.length) }
-                    }
-                })
-            }
-            chat.addView(box); return
+        super.onResume()
+        refreshPermBanner()
+        AgentService.onResult = { reply ->
+            mainHandler.post { refreshChatView() }
         }
-        current.msgs.forEach { m -> addBubbleView(m.role == "user", m.text, m.think) }
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        AgentService.pendingReply?.let {
+            AgentService.pendingReply = null
+            refreshChatView()
+        }
     }
 
-    private fun addBubbleView(isUser: Boolean, text: String, think: String = ""): Pair<TextView?, TextView> {
-        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = if (isUser) Gravity.END else Gravity.START; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) } }
-        var thTv: TextView? = null
-        if (!isUser && think.isNotEmpty()) {
-            thTv = TextView(this).apply { this.text = "💭 $think"; textSize = 11.5f; setTextColor(Color.parseColor("#8AB4F8")); setPadding(dp(6), 0, dp(6), dp(4)) }
-            wrap.addView(thTv)
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#131314"))
+        }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(24, 32, 24, 20)
+            setBackgroundColor(Color.parseColor("#1E1F20"))
+        }
+        val menuBtn = pillBtn("☰", "#2B2D31") { showMenuDialog() }
+        titleTv = TextView(this).apply {
+            text = "AI 手机助手"
+            setTextColor(Color.parseColor("#E3E3E3"))
+            textSize = 18f
+            setPadding(24, 0, 24, 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val cfgBtn = pillBtn("⚙", "#2B2D31") { showConfigDialog() }
+        topBar.addView(menuBtn)
+        topBar.addView(titleTv)
+        topBar.addView(cfgBtn)
+        root.addView(topBar)
+
+        permBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(24, 14, 24, 14)
+            setBackgroundColor(Color.parseColor("#2A2118"))
+        }
+        root.addView(permBar)
+
+        chatScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        chatBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 20)
+        }
+        chatScroll.addView(chatBox)
+        root.addView(chatScroll)
+
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(20, 10, 20, 6)
+            setBackgroundColor(Color.parseColor("#1E1F20"))
+        }
+        modeBtn = pillBtn("📱 控手机", "#283747") {
+            controlMode = !controlMode
+            if (controlMode) onboardingMode = false
+            updateModeBtns()
+        }
+        webBtn = pillBtn("🌐 联网:开", "#1E3A2F") {
+            webSearchOn = !webSearchOn
+            LocalStore.setWebSearchOn(this, webSearchOn)
+            updateModeBtns()
+        }
+        val memBtn = pillBtn("🧠 记忆", "#2B2D31") { showMemoryDialog() }
+        modeRow.addView(modeBtn)
+        modeRow.addView(spacer(14))
+        modeRow.addView(webBtn)
+        modeRow.addView(spacer(14))
+        modeRow.addView(memBtn)
+        root.addView(modeRow)
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(20, 10, 20, 24)
+            setBackgroundColor(Color.parseColor("#1E1F20"))
+        }
+        inputEt = EditText(this).apply {
+            hint = "告诉我你想做什么，或随便聊聊…"
+            setHintTextColor(Color.parseColor("#8E918F"))
+            setTextColor(Color.parseColor("#E3E3E3"))
+            setBackgroundColor(Color.parseColor("#2B2D31"))
+            setPadding(28, 22, 28, 22)
+            maxLines = 4
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val sendBtn = pillBtn("发送", "#8AB4F8", "#131314") { onSendClick() }
+        inputRow.addView(inputEt)
+        inputRow.addView(spacer(16))
+        inputRow.addView(sendBtn)
+        root.addView(inputRow)
+
+        setContentView(root)
+        updateModeBtns()
+    }
+    private fun updateModeBtns() {
+        modeBtn.text = if (controlMode) "📱 控手机" else "💬 纯聊天"
+        modeBtn.setBackgroundColor(Color.parseColor(if (controlMode) "#283747" else "#2B2D31"))
+        webBtn.text = if (webSearchOn) "🌐 联网:开" else "🌐 联网:关"
+        webBtn.setBackgroundColor(Color.parseColor(if (webSearchOn) "#1E3A2F" else "#2B2D31"))
+    }
+
+    private fun pillBtn(txt: String, bg: String, fg: String = "#E3E3E3", onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = txt
+            setTextColor(Color.parseColor(fg))
+            setBackgroundColor(Color.parseColor(bg))
+            setPadding(24, 12, 24, 12)
+            textSize = 13f
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun spacer(w: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(w, 1) }
+
+    private fun isAccEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+        val target = ComponentName(this, AgentService::class.java).flattenToString()
+        return TextUtils.SimpleStringSplitter(':').apply { setString(enabled) }.any { it.equals(target, true) }
+    }
+
+    private fun refreshPermBanner() {
+        permBar.removeAllViews()
+        val accOk = isAccEnabled()
+        val ovOk = Settings.canDrawOverlays(this)
+        if (accOk && ovOk) {
+            permBar.visibility = View.GONE
+            return
+        }
+        permBar.visibility = View.VISIBLE
+        val tv = TextView(this).apply {
+            text = "控手机需开启：" + listOfNotNull(if (!accOk) "无障碍" else null, if (!ovOk) "悬浮窗" else null).joinToString("、")
+            setTextColor(Color.parseColor("#FFB74D"))
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        permBar.addView(tv)
+        if (!accOk) {
+            permBar.addView(pillBtn("开无障碍", "#4E342E") {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            })
+        }
+        if (!ovOk) {
+            permBar.addView(spacer(10))
+            permBar.addView(pillBtn("开悬浮窗", "#4E342E") {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            })
+        }
+    }
+
+    private fun refreshChatView() {
+        val s = LocalStore.getCurrentSession(this)
+        titleTv.text = if (s.title == "新对话") "AI 手机助手" else s.title
+        chatBox.removeAllViews()
+        if (s.msgs.isEmpty()) {
+            addBubble("assistant", "你好！点击左下角可随时切换「📱 控手机」和「💬 纯聊天」，点「🌐 联网」可开关实时搜索。")
+        } else {
+            s.msgs.forEach { addBubble(it.role, it.text) }
+        }
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun addBubble(role: String, text: String): TextView {
+        val isUser = role == "user"
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (isUser) Gravity.END else Gravity.START
+            setPadding(0, 8, 0, 8)
         }
         val tv = TextView(this).apply {
-            this.text = text; textSize = 15f; setTextColor(txt1); setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = if (isUser) pill(Color.parseColor("#282A2C"), border, dp(18)) else null
+            this.text = text
+            setTextColor(Color.parseColor("#E3E3E3"))
+            textSize = 15f
+            setBackgroundColor(Color.parseColor(if (isUser) "#283747" else "#1E1F20"))
+            setPadding(28, 20, 28, 20)
+            setTextIsSelectable(true)
+            maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
         }
-        wrap.addView(tv); chat.addView(wrap)
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-        return Pair(thTv, tv)
+        wrap.addView(tv)
+        chatBox.addView(wrap)
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+        return tv
     }
 
-    private fun startOnboarding() {
-        if (loadKey().isEmpty()) { Toast.makeText(this, "请先点右上角 ⚙ 填好 API Key", Toast.LENGTH_SHORT).show(); showConfig(); return }
-        if (current.msgs.isNotEmpty()) current = createSession()
-        chatMode = true; onboarding = true; updateModeUi()
-        current.title = "🧠 初始偏好建档"
-        pushMsg("user", "你好，请开始帮我建立个人使用偏好记忆吧！")
-        runChat()
-    }
-
-    private fun send() {
-        val text = input.text.toString().trim().ifEmpty { return }
+    private fun onSendClick() {
+        val text = inputEt.text.toString().trim()
+        if (text.isEmpty() || busy) return
         val key = loadKey()
-        if (key.isEmpty()) { Toast.makeText(this, "请先点右上角 ⚙ 填 API Key", Toast.LENGTH_SHORT).show(); showConfig(); return }
-        input.setText("")
-        pushMsg("user", text)
-
-        if (chatMode) {
-            runChat()
-        } else {
-            if (!Settings.canDrawOverlays(this) || AgentService.instance == null) {
-                Toast.makeText(this, "控手机模式需要先开悬浮窗和无障碍", Toast.LENGTH_SHORT).show(); showConfig(); return
-            }
-            pushMsg("ai", "✦ 收到，正在深度规划并在悬浮窗等你批准…")
-            val sp = getSharedPreferences("cfg", MODE_PRIVATE)
-            val ctx = current.msgs.takeLast(8).joinToString("\n") { "${if (it.role == "user") "用户" else "助手"}:${it.text.take(80)}" }
-            AgentService.instance?.startTask(
-                sp.getString("url", "https://api.deepseek.com/v1/chat/completions")!!,
-                sp.getString("model", "deepseek-v4-pro")!!, key, text, ctx, store.memoryBlock()
-            )
+        if (key.isBlank()) {
+            Toast.makeText(this, "请先点右上角 ⚙ 填写 DeepSeek API Key", Toast.LENGTH_LONG).show()
+            showConfigDialog()
+            return
         }
-    }
-    private fun runChat() {
         val sp = getSharedPreferences("cfg", MODE_PRIVATE)
         val url = sp.getString("url", "https://api.deepseek.com/v1/chat/completions")!!
         val model = sp.getString("model", "deepseek-v4-pro")!!
-        val key = loadKey()
-        val (thTv, ansTv) = addBubbleView(false, "思考中…", "正在连接 DeepSeek 最高推理…")
+        val session = LocalStore.getCurrentSession(this)
 
-        thread {
-            val baseSys = if (onboarding) {
-                """你是用户的私人手机 AI 助理，正在进行【首次建档采访】。请温柔自然、每次只问1到2个简短问题，分4轮依次了解：1.怎么称呼及喜欢的聊天风格；2.听歌/看视频/聊天/记笔记/购物各常用哪个App；3.常用文件、下载资料或笔记放哪里；4.不想让AI碰的禁区（提醒别发密码银行卡）。每轮拿到信息就在回复末尾附隐藏标签 [MEM: 一句简短事实] 自动记忆。4轮问完做个简短总结说建档完成。"""
-            } else {
-                """你是用户的私人手机 AI 助理（当前为纯聊天模式，不操作手机）。已知用户记忆：\n${store.memoryBlock()}\n规则：如果用户透露了新的偏好、文件位置、常用App或说“记住XXX”，在回复最后附上 [MEM: 一句简短事实]（可多条），系统会自动保存。"""
-            }
-            val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", baseSys))
-            current.msgs.takeLast(12).forEach { m -> msgs.put(JSONObject().put("role", if (m.role == "user") "user" else "assistant").put("content", m.text)) }
+        inputEt.setText("")
+        LocalStore.addMessage(this, session.id, "user", text)
+        addBubble("user", text)
 
-            val res = streamChat(url, model, key, msgs, true) { th, ans ->
-                runOnUiThread {
-                    if (th.isNotEmpty()) thTv?.text = "💭 ${th.takeLast(220)}"
-                    if (ans.isNotEmpty()) ansTv.text = ans
-                    scroll.fullScroll(View.FOCUS_DOWN)
-                }
+        if (controlMode) {
+            if (!isAccEnabled() || !Settings.canDrawOverlays(this)) {
+                addBubble("assistant", "请先开启顶部提示的「无障碍」和「悬浮窗」权限，或切到「💬 纯聊天」模式。")
+                return
             }
-            runOnUiThread {
-                if (res == null) { ansTv.text = "✖ 请求失败，请检查网络或 API Key"; return@runOnUiThread }
-                val (clean, added) = store.extractMemories(res.second)
-                val finalTxt = if (added.isNotEmpty()) "$clean\n\n🧠 已自动记住：${added.joinToString("；")}" else clean
-                if (clean.contains("建档完成")) onboarding = false
-                current.msgs.add(ChatMsg("ai", finalTxt, res.first.takeLast(200)))
-                store.saveSessions(sessions); renderChat()
+            val svc = AgentService.instance
+            if (svc == null) {
+                addBubble("assistant", "无障碍服务尚未连接，请在系统设置中重新开关一次「AI 手机助手」。")
+                return
             }
+            addBubble("assistant", "收到！已启动悬浮控制条，正在为你规划步骤…")
+            svc.startTask(text, key, url, model, session.id, webSearchOn)
+        } else {
+            runPureChat(text, key, url, model, session.id)
         }
     }
 
-    private fun streamChat(url: String, model: String, key: String, msgs: JSONArray, maxThink: Boolean, onTick: (String, String) -> Unit): Pair<String, String>? = runCatching {
-        val body = JSONObject().put("model", model).put("stream", true).put("messages", msgs)
-        if (maxThink) body.put("thinking", JSONObject().put("type", "enabled")).put("reasoning_effort", "max")
+    private fun runPureChat(userText: String, key: String, url: String, model: String, sid: String) {
+        busy = true
+        val aiTv = addBubble("assistant", if (webSearchOn && !onboardingMode) "🌐 正在联网搜索…" else "💭 深度思考中…")
+        Thread {
+            try {
+                var webCtx = ""
+                var webSrc = ""
+                if (webSearchOn && !onboardingMode) {
+                    val sr = WebSearch.search(key, url, userText, 5)
+                    if (sr.ok && sr.context.isNotBlank()) {
+                        webCtx = sr.context
+                        webSrc = sr.sources
+                    } else if (!sr.ok) {
+                        mainHandler.post { aiTv.text = "⚠ 联网搜索跳过（${sr.error}），改为直接思考…" }
+                    }
+                }
+                val memPrompt = LocalStore.memoriesPrompt(this)
+                val sys = buildString {
+                    append("你是用户的私人 AI 助手，请用自然亲切的中文回答。\n")
+                    append("已知的用户记忆：\n$memPrompt\n")
+                    append("如果用户在对话中透露了值得长期记住的偏好、常用路径或个人习惯，在回复末尾附带 [MEM: 简短记忆内容] 自动保存。\n")
+                    if (onboardingMode) append("\n${LocalStore.ONBOARDING_PROMPT}\n")
+                }
+                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", sys))
+                val s = LocalStore.getCurrentSession(this)
+                s.msgs.dropLast(1).takeLast(12).forEach { m ->
+                    msgs.put(JSONObject().put("role", m.role).put("content", m.text))
+                }
+                val finalUser = if (webCtx.isNotBlank()) {
+                    "用户问题：$userText\n\n以下是刚搜到的实时网页资料，请结合这些最新信息回答：\n$webCtx"
+                } else userText
+                msgs.put(JSONObject().put("role", "user").put("content", finalUser))
+
+                val ans = callStreamChat(url, key, model, msgs) { preview ->
+                    mainHandler.post {
+                        aiTv.text = preview
+                        chatScroll.fullScroll(View.FOCUS_DOWN)
+                    }
+                }
+                val clean = LocalStore.extractAndSaveMemories(this, ans)
+                val display = if (webSrc.isNotBlank()) "$clean\n\n🌐 参考来源：\n$webSrc" else clean
+                LocalStore.addMessage(this, sid, "assistant", display)
+                mainHandler.post {
+                    aiTv.text = display
+                    chatScroll.fullScroll(View.FOCUS_DOWN)
+                    busy = false
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    aiTv.text = "出错了：${e.message}"
+                    busy = false
+                }
+            }
+        }.start()
+    }
+    private fun callStreamChat(
+        url: String, key: String, model: String, msgs: JSONArray, onUpdate: (String) -> Unit
+    ): String {
+        return try {
+            doStreamOnce(url, key, model, msgs, withThinking = true, onUpdate)
+        } catch (e: IllegalStateException) {
+            if (e.message?.startsWith("HTTP 400") == true) {
+                doStreamOnce(url, key, model, msgs, withThinking = false, onUpdate)
+            } else throw e
+        }
+    }
+
+    private fun doStreamOnce(
+        url: String, key: String, model: String, msgs: JSONArray, withThinking: Boolean, onUpdate: (String) -> Unit
+    ): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"; setRequestProperty("Authorization", "Bearer $key"); setRequestProperty("Content-Type", "application/json")
-            doOutput = true; connectTimeout = 20000; readTimeout = 120000
+            requestMethod = "POST"
+            connectTimeout = 20000
+            readTimeout = 120000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $key")
+            setRequestProperty("Content-Type", "application/json")
         }
-        conn.outputStream.use { it.write(body.toString().toByteArray()) }
-        if (conn.responseCode == 400 && maxThink) return streamChat(url, model, key, msgs, false, onTick)
-        if (conn.responseCode !in 200..299) return null
-        val th = StringBuilder(); val ans = StringBuilder(); var last = 0L
-        conn.inputStream.bufferedReader().useLines { lines ->
-            for (raw in lines) {
-                if (!raw.startsWith("data:")) continue
-                val d = raw.removePrefix("data:").trim()
-                if (d == "[DONE]" || d.isEmpty()) continue
-                runCatching {
-                    val delta = JSONObject(d).getJSONArray("choices").getJSONObject(0).getJSONObject("delta")
-                    if (!delta.isNull("reasoning_content")) th.append(delta.optString("reasoning_content", ""))
-                    if (!delta.isNull("content")) ans.append(delta.optString("content", ""))
-                    val now = System.currentTimeMillis()
-                    if (now - last > 120) { last = now; onTick(th.toString(), ans.toString()) }
+        val body = JSONObject().put("model", model).put("messages", msgs).put("stream", true)
+        if (withThinking) {
+            body.put("thinking", JSONObject().put("type", "enabled"))
+            body.put("reasoning_effort", "max")
+        }
+        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = BufferedReader(InputStreamReader(conn.errorStream, Charsets.UTF_8)).use { it.readText() }
+            throw IllegalStateException("HTTP $code: ${err.take(160)}")
+        }
+        val thinkSb = StringBuilder()
+        val contentSb = StringBuilder()
+        var lastUi = 0L
+        BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { br ->
+            var line: String?
+            while (br.readLine().also { line = it } != null) {
+                val s = line!!.trim()
+                if (!s.startsWith("data:")) continue
+                val data = s.removePrefix("data:").trim()
+                if (data == "[DONE]") break
+                val delta = JSONObject(data).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+                val rc = delta.optString("reasoning_content", "")
+                val ct = delta.optString("content", "")
+                if (rc.isNotEmpty() && rc != "null") thinkSb.append(rc)
+                if (ct.isNotEmpty() && ct != "null") contentSb.append(ct)
+                val now = System.currentTimeMillis()
+                if (now - lastUi > 120) {
+                    lastUi = now
+                    val preview = buildString {
+                        if (thinkSb.isNotEmpty()) append("💭 ${thinkSb.toString().takeLast(220)}\n\n")
+                        append(contentSb.toString().ifBlank { "正在组织回复…" })
+                    }
+                    onUpdate(preview)
                 }
             }
         }
-        Pair(th.toString(), ans.toString())
-    }.getOrNull()
-
-    private fun showMenu() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(card); setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        var dlg: AlertDialog? = null
-        fun rowBtn(t: String, color: Int = txt1, fn: () -> Unit) = TextView(this).apply {
-            text = t; textSize = 14f; setTextColor(color); setPadding(dp(12), dp(11), dp(12), dp(11))
-            background = pill(bg, border, dp(12))
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) }
-            setOnClickListener { dlg?.dismiss(); fn() }
-        }
-        box.addView(rowBtn("＋ 发起新对话", blue) { onboarding = false; current = createSession(); renderChat() })
-        box.addView(rowBtn("🧠 我的记忆（${store.loadMemories().size} 条）", Color.parseColor("#81C995")) { showMemories() })
-        box.addView(rowBtn("🎯 重新做一次偏好建档问答", Color.parseColor("#FDD663")) { startOnboarding() })
-        box.addView(TextView(this).apply { text = "历史会话（点切换 / 长按删除）"; textSize = 12f; setTextColor(txt2); setPadding(dp(4), dp(8), 0, dp(6)) })
-
-        sessions.forEach { s ->
-            val tv = rowBtn((if (s.id == current.id) "● " else "○ ") + s.title, if (s.id == current.id) blue else txt1) {
-                onboarding = false; current = s; renderChat()
-            }
-            tv.setOnLongClickListener {
-                sessions.remove(s); if (sessions.isEmpty()) createSession()
-                if (current.id == s.id) current = sessions.first()
-                store.saveSessions(sessions); renderChat(); dlg?.dismiss(); true
-            }
-            box.addView(tv)
-        }
-        dlg = AlertDialog.Builder(this).setTitle("会话与记忆").setView(ScrollView(this).apply { addView(box) }).setNegativeButton("关闭", null).show()
+        return contentSb.toString().ifBlank { thinkSb.toString() }
     }
 
-    private fun showMemories() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(card); setPadding(dp(16), dp(14), dp(16), dp(10)) }
-        val mems = store.loadMemories()
-        val et = EditText(this).apply { hint = "手动新增一条记忆（如：听歌用网易云）"; setTextColor(txt1); setHintTextColor(txt2); textSize = 14f }
-        box.addView(et)
-        var dlg: AlertDialog? = null
-        box.addView(Button(this).apply { text = "＋ 添加记忆"; setOnClickListener { if (store.addMemory(et.text.toString())) { Toast.makeText(this@MainActivity, "已记住", Toast.LENGTH_SHORT).show(); dlg?.dismiss(); showMemories() } } })
-        box.addView(TextView(this).apply { text = if (mems.isEmpty()) "暂无记忆，可手动添加或点菜单做建档问答" else "已记住的内容（点击某条可删除）："; textSize = 12f; setTextColor(txt2); setPadding(0, dp(10), 0, dp(6)) })
-        mems.forEach { m ->
-            box.addView(TextView(this).apply {
-                text = "• $m"; textSize = 13.5f; setTextColor(txt1); setPadding(dp(10), dp(8), dp(10), dp(8)); background = pill(bg, border, dp(10))
-                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }
-                setOnClickListener { mems.remove(m); store.saveMemories(mems); dlg?.dismiss(); showMemories() }
-            })
-        }
-        dlg = AlertDialog.Builder(this).setTitle("🧠 我的记忆库").setView(ScrollView(this).apply { addView(box) }).setNegativeButton("关闭", null).show()
+    private fun showMenuDialog() {
+        val items = arrayOf("＋ 发起新对话", "🕘 历史会话", "🧠 我的记忆", "🎯 重新做偏好建档问答")
+        AlertDialog.Builder(this)
+            .setTitle("菜单")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> { onboardingMode = false; LocalStore.newSession(this); refreshChatView() }
+                    1 -> showHistoryDialog()
+                    2 -> showMemoryDialog()
+                    3 -> startOnboarding(auto = false)
+                }
+            }.show()
     }
 
-    private fun showConfig() {
+    private fun showHistoryDialog() {
+        val sessions = LocalStore.getSessions(this)
+        if (sessions.isEmpty()) { Toast.makeText(this, "暂无历史会话", Toast.LENGTH_SHORT).show(); return }
+        val labels = sessions.map { "${it.title}  (${it.updated})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("历史会话（点选切换，点删除清理）")
+            .setItems(labels) { _, i ->
+                onboardingMode = false
+                LocalStore.setCurrentSessionId(this, sessions[i].id)
+                refreshChatView()
+            }
+            .setNeutralButton("删除当前会话") { _, _ ->
+                LocalStore.deleteSession(this, LocalStore.getCurrentSessionId(this))
+                refreshChatView()
+            }.show()
+    }
+
+    private fun showMemoryDialog() {
+        val list = LocalStore.getMemories(this)
+        val labels = if (list.isEmpty()) arrayOf("（还没有记忆，聊几句或点下方添加）") else list.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("🧠 我的记忆（点击某条可删除）")
+            .setItems(labels) { _, i ->
+                if (list.isNotEmpty()) {
+                    LocalStore.deleteMemory(this, i)
+                    Toast.makeText(this, "已删除该条记忆", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setPositiveButton("＋ 手动添加") { _, _ ->
+                val et = EditText(this).apply { hint = "例如：我的笔记都放在自带备忘录" }
+                AlertDialog.Builder(this).setTitle("添加记忆").setView(et)
+                    .setPositiveButton("保存") { _, _ ->
+                        LocalStore.addMemory(this, et.text.toString())
+                        Toast.makeText(this, "已记住", Toast.LENGTH_SHORT).show()
+                    }.show()
+            }
+            .setNegativeButton("清空") { _, _ -> LocalStore.clearMemories(this) }
+            .show()
+    }
+
+    private fun startOnboarding(auto: Boolean) {
+        controlMode = false
+        onboardingMode = true
+        updateModeBtns()
+        if (!auto) LocalStore.newSession(this)
+        val sid = LocalStore.getCurrentSession(this).id
+        val hi = "嗨！第一次配合，我用 4 个小问题快速了解一下你的习惯，以后干活更顺手。\n\n第 1 问：平时我怎么称呼你比较好？你最常想让我帮你用手机做什么？"
+        LocalStore.addMessage(this, sid, "assistant", hi)
+        refreshChatView()
+    }
+
+    private fun showConfigDialog() {
         val sp = getSharedPreferences("cfg", MODE_PRIVATE)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(card); setPadding(dp(18), dp(14), dp(18), dp(10)) }
-        box.addView(Button(this).apply { text = if (Settings.canDrawOverlays(this@MainActivity)) "✓ 悬浮窗已开" else "1. 开启悬浮窗权限"; setOnClickListener { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) } })
-        box.addView(Button(this).apply { text = if (AgentService.instance != null) "✓ 无障碍已开" else "2. 开启无障碍服务"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
-        fun et(h: String, v: String) = EditText(this).apply { hint = h; setText(v); setTextColor(txt1); setHintTextColor(txt2); textSize = 14f }
-        val u = et("接口地址", sp.getString("url", "https://api.deepseek.com/v1/chat/completions")!!)
-        val m = et("模型名", sp.getString("model", "deepseek-v4-pro")!!)
-        val k = et("粘贴 API Key", loadKey())
-        listOf(u, m, k).forEach { box.addView(it) }
-        AlertDialog.Builder(this).setTitle("权限与模型配置").setView(box).setPositiveButton("保存") { _, _ ->
-            sp.edit().putString("url", u.text.toString().trim()).putString("model", m.text.toString().trim()).apply()
-            k.text.toString().trim().takeIf { it.isNotEmpty() }?.let { saveKey(it) }
-            refreshBadge(); Toast.makeText(this, "已加密保存", Toast.LENGTH_SHORT).show()
-        }.setNegativeButton("关闭", null).show()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 24, 40, 10) }
+        val urlEt = EditText(this).apply { setText(sp.getString("url", "https://api.deepseek.com/v1/chat/completions")); hint = "API 地址" }
+        val modEt = EditText(this).apply { setText(sp.getString("model", "deepseek-v4-pro")); hint = "模型名" }
+        val keyEt = EditText(this).apply { setText(loadKey()); hint = "DeepSeek API Key (sk-...)" }
+        box.addView(urlEt); box.addView(modEt); box.addView(keyEt)
+        AlertDialog.Builder(this).setTitle("API 配置").setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                sp.edit().putString("url", urlEt.text.toString().trim()).putString("model", modEt.text.toString().trim()).apply()
+                saveKey(keyEt.text.toString().trim())
+                Toast.makeText(this, "配置已加密保存", Toast.LENGTH_SHORT).show()
+            }.setNegativeButton("取消", null).show()
     }
 
-    private fun pill(fill: Int, stroke: Int, r: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = r.toFloat(); setStroke(dp(1), stroke) }
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    private fun secretKey(): SecretKey {
+    private fun getSecretKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        ks.getKey("agent_k", null)?.let { return it as SecretKey }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder("agent_k", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-        }.generateKey()
+        if (!ks.containsAlias("agent_k")) {
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            kg.init(KeyGenParameterSpec.Builder("agent_k", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            kg.generateKey()
+        }
+        return (ks.getEntry("agent_k", null) as KeyStore.SecretKeyEntry).secretKey
     }
 
     private fun saveKey(raw: String) {
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secretKey()) }
-        getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("k", Base64.encodeToString(c.doFinal(raw.toByteArray()), Base64.NO_WRAP)).putString("iv", Base64.encodeToString(c.iv, Base64.NO_WRAP)).apply()
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, getSecretKey()) }
+        val enc = Base64.encodeToString(c.doFinal(raw.toByteArray()), Base64.NO_WRAP)
+        val iv = Base64.encodeToString(c.iv, Base64.NO_WRAP)
+        getSharedPreferences("cfg", MODE_PRIVATE).edit().putString("k_enc", enc).putString("k_iv", iv).apply()
     }
 
-    private fun loadKey(): String = runCatching {
+    private fun loadKey(): String {
         val sp = getSharedPreferences("cfg", MODE_PRIVATE)
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(sp.getString("iv", "")!!, Base64.NO_WRAP))) }
-        String(c.doFinal(Base64.decode(sp.getString("k", "")!!, Base64.NO_WRAP)))
-    }.getOrDefault("")
+        val enc = sp.getString("k_enc", null) ?: return ""
+        val iv = sp.getString("k_iv", null) ?: return ""
+        return try {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, getSecretKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+            String(c.doFinal(Base64.decode(enc, Base64.NO_WRAP)))
+        } catch (_: Exception) { "" }
+    }
 }
 // END_MAIN
